@@ -67,4 +67,35 @@ object MediaHelp {
             mMediaPlayer.start()
         }
     }
+
+    private var silentLoopPlayer: MediaPlayer? = null
+
+    /**
+     * 持续循环播静音音频。
+     * 朗读期间让系统音频输出始终处于活跃状态:
+     * 鸿蒙「播控中心/音频标签」是按系统音频播放状态识别应用的,
+     * 持续有音频流也能降低被容器当作空闲后台冻结的概率。
+     */
+    @Synchronized
+    fun startSilentLoop(context: Context) {
+        if (silentLoopPlayer != null) return
+        kotlin.runCatching {
+            val player = MediaPlayer.create(context.applicationContext, R.raw.silent_sound)
+                ?: return
+            player.isLooping = true
+            player.setVolume(0f, 0f)
+            player.start()
+            silentLoopPlayer = player
+        }
+    }
+
+    @Synchronized
+    fun stopSilentLoop() {
+        val player = silentLoopPlayer ?: return
+        silentLoopPlayer = null
+        kotlin.runCatching {
+            player.stop()
+            player.release()
+        }
+    }
 }

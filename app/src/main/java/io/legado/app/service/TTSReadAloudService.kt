@@ -47,6 +47,7 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
     override fun onDestroy() {
         super.onDestroy()
         clearTTS()
+        MediaHelp.stopSilentLoop()
     }
 
     @Synchronized
@@ -108,7 +109,8 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
         }
         super.play()
         AppLog.put("朗读：TTS开始播放(段落=$nowSpeak 共${contentList.size}段)")
-        MediaHelp.playSilentSound(this@TTSReadAloudService)
+        // 用持续循环的静音音频保持系统音频流活跃(播控中心/音频卡片可见,防后台冻结)
+        MediaHelp.startSilentLoop(this)
         speakJob?.cancel()
         speakJob = execute {
             LogUtils.d(TAG, "朗读列表大小 ${contentList.size}")
@@ -189,6 +191,7 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
     override fun pauseReadAloud(abandonFocus: Boolean) {
         super.pauseReadAloud(abandonFocus)
         speakJob?.cancel()
+        MediaHelp.stopSilentLoop()
         textToSpeech?.runCatching {
             stop()
         }
