@@ -268,6 +268,12 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
                 AppLog.put("朗读：TTS引擎连续出错，跳过当前段")
                 ttsErrorRetryCount = 0
                 nextParagraph()
+                // 重试时已 clearTTS()/initTts() 重建过引擎,旧的朗读队列已不在;
+                // 跳过当前段后必须重新 play(),否则此后的朗读会静默卡住
+                if (nowSpeak < contentList.size) {
+                    AppLog.put("朗读：重新播放下一段($nowSpeak)")
+                    play()
+                }
             }
         }
 
