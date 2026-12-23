@@ -709,17 +709,6 @@ abstract class BaseReadAloudService : BaseService(),
         }
     }
 
-    private fun choiceMediaStyle(): androidx.media.app.NotificationCompat.MediaStyle {
-        val mediaStyle = androidx.media.app.NotificationCompat.MediaStyle()
-            // 折叠态展示:上一章 / 播放暂停 / 下一章,保证播放按钮始终可见
-            .setShowActionsInCompactView(0, 1, 3)
-        if (AppConfig.systemMediaControlCompatibilityChange) {
-            //fix #4090 android 14 can not show play control in lock screen
-            mediaStyle.setMediaSession(mediaSessionCompat.sessionToken)
-        }
-        return mediaStyle
-    }
-
     private fun createNotification(): NotificationCompat.Builder {
         var nTitle: String = when {
             pause -> getString(R.string.read_aloud_pause)
@@ -795,7 +784,12 @@ abstract class BaseReadAloudService : BaseService(),
             getString(R.string.set_timer),
             aloudServicePendingIntent(IntentAction.addTimer)
         )
-        builder.setStyle(choiceMediaStyle())
+        // 卓易通等鸿蒙容器的通知桥不渲染 MediaStyle 通知(整条通知都会不显示),
+        // 改用普通通知样式,展开后仍带 上一章/播放暂停/停止/下一章/定时 按钮。
+        // MediaSession 依然保持激活,系统播控不受影响。
+        builder.setStyle(
+            NotificationCompat.BigTextStyle().bigText(finalSubtitle)
+        )
         return builder
     }
 
