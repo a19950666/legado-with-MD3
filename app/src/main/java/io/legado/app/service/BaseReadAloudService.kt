@@ -4,6 +4,8 @@ package io.legado.app.service
 
 import android.annotation.SuppressLint
 import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -16,12 +18,14 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import android.telephony.PhoneStateListener
 import android.telephony.TelephonyManager
 import androidx.annotation.CallSuper
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media.AudioFocusRequestCompat
 import androidx.media.AudioManagerCompat
@@ -161,6 +165,17 @@ abstract class BaseReadAloudService : BaseService(),
     @SuppressLint("WakelockTimeout")
     override fun onCreate() {
         super.onCreate()
+        // Android 13+ 未授予通知权限时前台服务通知(含播放按钮)不会显示,
+        // 主动申请一次,避免卓易通等环境下通知栏看不到播放控制
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !NotificationManagerCompat.from(this).areNotificationsEnabled()
+        ) {
+            AppLog.put("通知权限未授予,尝试申请以显示朗读播放通知")
+            PermissionsCompat.Builder()
+                .addPermissions(Permissions.POST_NOTIFICATIONS)
+                .rationale(R.string.notification_permission_rationale)
+                .request()
+        }
         // 服务创建时立即获取 WakeLock，防止被系统杀后台
         if (useWakeLock) {
             try {
@@ -192,6 +207,7 @@ abstract class BaseReadAloudService : BaseService(),
         }.onSuccess {
             if (it.width > 16 && it.height > 16) {
                 cover = it
+                upMediaMetadata()
                 upReadAloudNotification()
             }
         }
@@ -229,6 +245,7 @@ abstract class BaseReadAloudService : BaseService(),
         postEvent(EventBus.ALOUD_STATE, Status.STOP)
         notificationManager.cancel(NotificationId.ReadAloudService)
         upMediaSessionPlaybackState(PlaybackStateCompat.STATE_STOPPED)
+        mediaSessionCompat.isActive = false
         mediaSessionCompat.release()
         ReadBook.uploadProgress()
         unregisterPhoneStateListener(phoneStateListener)
@@ -523,6 +540,35 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     /**
+     * 更新媒体会话元数据
+     * 卓易通等鸿蒙安卓容器依赖激活的 MediaSession 在通知栏显示媒体卡片,
+     * 缺少元数据时播放按钮卡片可能无法正常展示
+     */
+    private fun upMediaMetadata() {
+        try {
+            mediaSessionCompat.setMetadata(
+                MediaMetadataCompat.Builder()
+                    .putString(
+                        MediaMetadataCompat.METADATA_KEY_TITLE,
+                        ReadBook.book?.name ?: getString(R.string.app_name)
+                    )
+                    .putString(
+                        MediaMetadataCompat.METADATA_KEY_ARTIST,
+                        ReadBook.curTextChapter?.title ?: getString(R.string.read_aloud_s)
+                    )
+                    .putString(
+                        MediaMetadataCompat.METADATA_KEY_ALBUM,
+                        ReadBook.book?.author ?: ""
+                    )
+                    .putBitmap(MediaMetadataCompat.METADATA_KEY_ART, cover)
+                    .build()
+            )
+        } catch (e: Exception) {
+            AppLog.put("更新媒体会话元数据出错,${e.localizedMessage}")
+        }
+    }
+
+    /**
      * 初始化MediaSession, 注册多媒体按钮
      */
     /**
@@ -579,6 +625,14 @@ abstract class BaseReadAloudService : BaseService(),
                 }
             })
         }
+        // 激活媒体会话。系统(尤其卓易通等鸿蒙安卓容器)依赖激活的 MediaSession
+        // 在通知栏展示媒体控制卡片(播放按钮),并以此判定后台媒体播放,防止被系统休眠
+        mediaSessionCompat.setFlags(
+            MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS
+                    or MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
+        )
+        mediaSessionCompat.isActive = true
+        upMediaMetadata()
     }
 
     /**
@@ -630,6 +684,7 @@ abstract class BaseReadAloudService : BaseService(),
     private fun upReadAloudNotification() {
         upNotificationJob = execute {
             try {
+                upMediaMetadata()
                 val notification = createNotification()
                 notificationManager.notify(NotificationId.ReadAloudService, notification.build())
             } catch (e: Exception) {
@@ -640,7 +695,8 @@ abstract class BaseReadAloudService : BaseService(),
 
     private fun choiceMediaStyle(): androidx.media.app.NotificationCompat.MediaStyle {
         val mediaStyle = androidx.media.app.NotificationCompat.MediaStyle()
-            .setShowActionsInCompactView(1, 2, 4)
+            // 折叠态展示:上一章 / 播放暂停 / 下一章,保证播放按钮始终可见
+            .setShowActionsInCompactView(0, 1, 3)
         if (AppConfig.systemMediaControlCompatibilityChange) {
             //fix #4090 android 14 can not show play control in lock screen
             mediaStyle.setMediaSession(mediaSessionCompat.sessionToken)
@@ -734,6 +790,7 @@ abstract class BaseReadAloudService : BaseService(),
         try {
             // 确保通知渠道存在
             ensureNotificationChannel()
+            upMediaMetadata()
             val notification = createNotification().build()
             // 同步启动前台服务
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -763,8 +820,21 @@ abstract class BaseReadAloudService : BaseService(),
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = notificationManager.getNotificationChannel(AppConst.channelIdReadAloud)
             if (channel == null) {
-                AppLog.put("通知渠道不存在，需要重新创建")
-                // 通知渠道不存在，这应该在 App 启动时创建
+                // 渠道不存在时通知不会显示,立即重建
+                AppLog.put("通知渠道不存在，重新创建")
+                notificationManager.createNotificationChannel(
+                    NotificationChannel(
+                        AppConst.channelIdReadAloud,
+                        getString(R.string.read_aloud),
+                        NotificationManager.IMPORTANCE_DEFAULT
+                    ).apply {
+                        enableLights(false)
+                        enableVibration(false)
+                        setSound(null, null)
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                        setShowBadge(false)
+                    }
+                )
             }
         }
     }

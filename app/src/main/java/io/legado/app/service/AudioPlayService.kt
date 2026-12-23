@@ -195,6 +195,7 @@ class AudioPlayService : BaseService(),
         isRun = false
         abandonFocus()
         exoPlayer.release()
+        mediaSessionCompat?.isActive = false
         mediaSessionCompat?.release()
         unregisterReceiver(broadcastReceiver)
         upMediaSessionPlaybackState(PlaybackStateCompat.STATE_STOPPED)
@@ -513,6 +514,13 @@ class AudioPlayService : BaseService(),
                 }
             })
         }
+        // 激活媒体会话。鸿蒙/卓易通容器依赖激活的 MediaSession 显示媒体控制卡片,
+        // 并以此判定后台媒体播放,防止被系统休眠
+        mediaSessionCompat?.setFlags(
+            MediaSessionCompat.FLAG_HANDLES_MEDIA_BUTTONS
+                    or MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS
+        )
+        mediaSessionCompat?.isActive = true
     }
 
     /**
@@ -629,7 +637,8 @@ class AudioPlayService : BaseService(),
 
     private fun choiceMediaStyle(): androidx.media.app.NotificationCompat.MediaStyle {
         val mediaStyle = androidx.media.app.NotificationCompat.MediaStyle()
-        mediaStyle.setShowActionsInCompactView(1,2,4)
+        // 折叠态展示:上一页 / 播放暂停 / 下一页,保证播放按钮始终可见
+        mediaStyle.setShowActionsInCompactView(0, 1, 2)
         if (AppConfig.systemMediaControlCompatibilityChange) {
             //fix #4090 android 14 can not show play control in lock screen
             mediaStyle.setMediaSession(mediaSessionCompat?.sessionToken)
