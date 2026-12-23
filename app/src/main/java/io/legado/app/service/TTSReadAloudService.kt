@@ -38,6 +38,7 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
     private var ttsErrorRetryCount = 0
     private var lastTtsErrorTime = 0L
     private var ttsInitRetryCount = 0
+    private var activeEngine = ""
 
     override fun onCreate() {
         super.onCreate()
@@ -54,6 +55,8 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
         ttsInitFinish = false
         val engine = GSON.fromJsonObject<SelectItem<String>>(ReadAloud.ttsEngine).getOrNull()?.value
         LogUtils.d(TAG, "initTts engine:$engine")
+        activeEngine = engine.orEmpty()
+        AppLog.put("朗读：TTS引擎准备初始化 engine=${engine ?: "系统默认"}")
         textToSpeech = if (engine.isNullOrBlank()) {
             TextToSpeech(this, this)
         } else {
@@ -78,11 +81,12 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
             textToSpeech?.let {
                 it.setOnUtteranceProgressListener(ttsUtteranceListener)
                 ttsInitFinish = true
+                AppLog.put("朗读：TTS引擎初始化成功 engine=$activeEngine")
                 play()
             }
         } else {
             toastOnUi(R.string.tts_init_failed)
-            AppLog.put("朗读：TTS初始化失败(status=$status)")
+            AppLog.put("朗读：TTS引擎初始化失败 status=$status engine=$activeEngine")
             // 第三方 TTS(MultiTTS 等)可能短暂不可用，延迟重试初始化
             if (ttsInitRetryCount < 3 && isRun) {
                 ttsInitRetryCount++
@@ -133,11 +137,13 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
                         TextToSpeech.ERROR
                     }
                     if (result == TextToSpeech.ERROR) {
+                        AppLog.put("朗读：调用TTS软件失败 段落=$i utteranceId=${AppConst.APP_TAG + i} engine=$activeEngine")
                         AppLog.put("tts出错 尝试重新初始化")
                         clearTTS()
                         initTts()
                         return@execute
                     }
+                    AppLog.put("朗读：调用TTS软件成功 段落=$i utteranceId=${AppConst.APP_TAG + i} engine=$activeEngine")
                 } else {
                     val result = tts.runCatching {
                         speak(text, TextToSpeech.QUEUE_ADD, null, AppConst.APP_TAG + i)
@@ -146,7 +152,10 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
                         TextToSpeech.ERROR
                     }
                     if (result == TextToSpeech.ERROR) {
+                        AppLog.put("朗读：调用TTS软件失败 段落=$i utteranceId=${AppConst.APP_TAG + i} engine=$activeEngine")
                         AppLog.put("tts朗读出错:$text")
+                    } else {
+                        AppLog.put("朗读：调用TTS软件成功 段落=$i utteranceId=${AppConst.APP_TAG + i} engine=$activeEngine")
                     }
                 }
                 isAddedText = true
@@ -211,6 +220,7 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
 
         override fun onStart(s: String) {
             LogUtils.d(TAG, "onStart nowSpeak:$nowSpeak pageIndex:$pageIndex utteranceId:$s")
+            AppLog.put("朗读：TTS引擎开始发声 utteranceId=$s")
             textChapter?.let {
                 if (contentList[nowSpeak].matches(AppPattern.notReadAloudRegex)) {
                     nextParagraph()
@@ -288,6 +298,7 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
         @Deprecated("Deprecated in Java")
         override fun onError(s: String) {
             LogUtils.d(TAG, "onError nowSpeak:$nowSpeak pageIndex:$pageIndex s:$s")
+            AppLog.put("朗读：TTS引擎回调出错(无错误码) utteranceId=$s")
             nextParagraph()
         }
 
