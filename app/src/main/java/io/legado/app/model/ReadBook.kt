@@ -564,7 +564,11 @@ object ReadBook : CoroutineScope by MainScope(), KoinComponent {
     private fun curPageChanged(pageChanged: Boolean = false) {
         callBack?.pageChanged()
         curTextChapter?.let {
-            if (BaseReadAloudService.isRun && it.isCompleted) {
+            // 章末自动切章时由 nextChapter() 统一启动朗读,这里不再触发,
+            // 否则会和 nextChapter() 的 play() 重复,两次 play() 互相 cancel speakJob
+            if (BaseReadAloudService.isRun && it.isCompleted &&
+                !BaseReadAloudService.chapterSwitchingInProgress
+            ) {
                 val scrollPageAnim = pageAnim() == 3
                 if (scrollPageAnim && pageChanged) {
                     ReadAloud.pause(appCtx)

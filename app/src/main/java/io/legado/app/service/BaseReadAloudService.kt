@@ -109,6 +109,16 @@ abstract class BaseReadAloudService : BaseService(),
         @JvmStatic
         fun currentNotification(): Notification? = currentNotification
 
+        /**
+         * 章末自动切章进行中。期间 curPageChanged() 不再触发 readAloud(),
+         * 由 nextChapter() 统一只调用一次 play(),避免两次 play() 互相 cancel speakJob
+         * 导致 TTS 引擎卡住(日志里可见 “TTS开始播放” 连续出现两次)。
+         */
+        @JvmStatic
+        @Volatile
+        var chapterSwitchingInProgress = false
+            private set
+
     }
 
     /**
@@ -880,6 +890,7 @@ abstract class BaseReadAloudService : BaseService(),
             AppLog.put("朗读：章节切换已在进行中，忽略重复请求")
             return
         }
+        chapterSwitchingInProgress = true
         AppLog.put("朗读：本章读完，开始切换下一章")
         // 使用 await 版本确保后台时也能正确加载章节
         execute {
@@ -928,6 +939,7 @@ abstract class BaseReadAloudService : BaseService(),
                     play()
                 }
             } finally {
+                chapterSwitchingInProgress = false
                 chapterSwitching.set(false)
             }
         }.onError {
