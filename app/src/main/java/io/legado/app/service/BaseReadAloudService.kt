@@ -97,6 +97,16 @@ abstract class BaseReadAloudService : BaseService(),
 
         private const val TAG = "BaseReadAloudService"
 
+        /**
+         * 最近一次构建的朗读媒体通知(带播放按钮/书名/章节)。
+         * 守护服务复用这同一个通知,避免通知栏出现第二条没有播放按钮的“朗读”通知。
+         */
+        @Volatile
+        private var currentNotification: Notification? = null
+
+        @JvmStatic
+        fun currentNotification(): Notification? = currentNotification
+
     }
 
     /**
@@ -244,6 +254,7 @@ abstract class BaseReadAloudService : BaseService(),
         unregisterReceiver(broadcastReceiver)
         postEvent(EventBus.ALOUD_STATE, Status.STOP)
         notificationManager.cancel(NotificationId.ReadAloudService)
+        currentNotification = null
         upMediaSessionPlaybackState(PlaybackStateCompat.STATE_STOPPED)
         mediaSessionCompat.isActive = false
         mediaSessionCompat.release()
@@ -685,8 +696,9 @@ abstract class BaseReadAloudService : BaseService(),
         upNotificationJob = execute {
             try {
                 upMediaMetadata()
-                val notification = createNotification()
-                notificationManager.notify(NotificationId.ReadAloudService, notification.build())
+                val notification = createNotification().build()
+                currentNotification = notification
+                notificationManager.notify(NotificationId.ReadAloudService, notification)
             } catch (e: Exception) {
                 AppLog.put("创建朗读通知出错,${e.localizedMessage}", e, true)
             }
@@ -792,6 +804,7 @@ abstract class BaseReadAloudService : BaseService(),
             ensureNotificationChannel()
             upMediaMetadata()
             val notification = createNotification().build()
+            currentNotification = notification
             // 同步启动前台服务
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NotificationId.ReadAloudService, notification,
@@ -805,6 +818,7 @@ abstract class BaseReadAloudService : BaseService(),
             // 创建通知出错不结束服务就会崩溃，尝试使用最小通知
             try {
                 val fallbackNotification = createFallbackNotification()
+                currentNotification = fallbackNotification
                 startForeground(NotificationId.ReadAloudService, fallbackNotification)
             } catch (e2: Exception) {
                 AppLog.put("创建备用通知也失败,${e2.localizedMessage}", e2, true)
