@@ -1,8 +1,10 @@
 package io.legado.app.service
 
 import android.app.PendingIntent
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
 import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
@@ -21,6 +23,7 @@ import io.legado.app.utils.servicePendingIntent
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 
 /**
  * 本地朗读
@@ -32,6 +35,9 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
     private val ttsUtteranceListener = TTSUtteranceListener()
     private var speakJob: Coroutine<*>? = null
     private val TAG = "TTSReadAloudService"
+    private var ttsErrorRetryCount = 0
+    private var lastTtsErrorTime = 0L
+    private var ttsInitRetryCount = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -68,6 +74,7 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
+            ttsInitRetryCount = 0
             textToSpeech?.let {
                 it.setOnUtteranceProgressListener(ttsUtteranceListener)
                 ttsInitFinish = true
@@ -75,6 +82,18 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
             }
         } else {
             toastOnUi(R.string.tts_init_failed)
+            AppLog.put("朗读：TTS初始化失败(status=$status)")
+            // 第三方 TTS(MultiTTS 等)可能短暂不可用，延迟重试初始化
+            if (ttsInitRetryCount < 3 && isRun) {
+                ttsInitRetryCount++
+                lifecycleScope.launch {
+                    delay(2000)
+                    if (isRun && !ttsInitFinish) {
+                        AppLog.put("朗读：TTS初始化重试(${ttsInitRetryCount}/3)")
+                        initTts()
+                    }
+                }
+            }
         }
     }
 
@@ -208,6 +227,7 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
 
         override fun onDone(s: String) {
             LogUtils.d(TAG, "onDone utteranceId:$s")
+            ttsErrorRetryCount = 0
             nextParagraph()
         }
 
@@ -232,7 +252,23 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
                 TAG,
                 "onError nowSpeak:$nowSpeak pageIndex:$pageIndex utteranceId:$utteranceId errorCode:$errorCode"
             )
-            nextParagraph()
+            AppLog.put("朗读：TTS引擎回调出错(utteranceId=$utteranceId errorCode=$errorCode)")
+            // 第三方 TTS(MultiTTS 等)可能短暂失败：先重新初始化引擎并重试当前段，
+            // 连续失败多次才跳过，避免一路跳过整章甚至卡死
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastTtsErrorTime > 10_000L) ttsErrorRetryCount = 0
+            lastTtsErrorTime = now
+            ttsErrorRetryCount++
+            if (ttsErrorRetryCount <= 3) {
+                AppLog.put("朗读：TTS出错，重新初始化引擎并重试当前段(${ttsErrorRetryCount}/3)")
+                playStop()
+                clearTTS()
+                initTts()
+            } else {
+                AppLog.put("朗读：TTS引擎连续出错，跳过当前段")
+                ttsErrorRetryCount = 0
+                nextParagraph()
+            }
         }
 
         private fun nextParagraph() {
