@@ -88,6 +88,7 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
             return
         }
         super.play()
+        AppLog.put("朗读：TTS开始播放(段落=$nowSpeak 共${contentList.size}段)")
         MediaHelp.playSilentSound(this@TTSReadAloudService)
         speakJob?.cancel()
         speakJob = execute {
@@ -241,6 +242,7 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
                 paragraphStartPos = 0
                 nowSpeak++
                 if (nowSpeak >= contentList.size) {
+                    AppLog.put("朗读：本章最后一段播完，自动进入下一章")
                     nextChapter()
                     return
                 }

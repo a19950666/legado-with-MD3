@@ -18,6 +18,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
@@ -71,6 +72,7 @@ import splitties.systemservices.notificationManager
 import splitties.systemservices.powerManager
 import splitties.systemservices.telephonyManager
 import splitties.systemservices.wifiManager
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 朗读服务
@@ -163,6 +165,7 @@ abstract class BaseReadAloudService : BaseService(),
     var paragraphStartPos = 0
     var readAloudByPage = false
         private set
+    private val chapterSwitching = AtomicBoolean(false)
 
     private val broadcastReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -349,18 +352,19 @@ abstract class BaseReadAloudService : BaseService(),
     /**
      * 更新朗读内容列表，用于章节切换后重新加载内容
      */
-    private fun upContentList() {
+    private fun upContentList(): Boolean {
         textChapter = ReadBook.curTextChapter
-        val chapter = textChapter ?: return
+        val chapter = textChapter ?: return false
         if (!chapter.isCompleted) {
             AppLog.put("朗读：章节布局未完成，等待...")
-            return
+            return false
         }
         readAloudByPage = getPrefBoolean(PreferKey.readAloudByPage)
         contentList = chapter.getNeedReadAloud(0, readAloudByPage, 0)
             .split("\n")
             .filter { it.isNotEmpty() }
         AppLog.putDebug("朗读：更新内容列表，共 ${contentList.size} 段")
+        return true
     }
 
     abstract fun playStop()
@@ -878,33 +882,76 @@ abstract class BaseReadAloudService : BaseService(),
     open fun nextChapter() {
         ReadBook.upReadTime()
         AppLog.putDebug("${ReadBook.curTextChapter?.chapter?.title} 朗读结束跳转下一章并朗读")
+        if (!chapterSwitching.compareAndSet(false, true)) {
+            AppLog.put("朗读：章节切换已在进行中，忽略重复请求")
+            return
+        }
+        AppLog.put("朗读：本章读完，开始切换下一章")
         // 使用 await 版本确保后台时也能正确加载章节
         execute {
-            val success = ReadBook.moveToNextChapterAwait(true, upContentInPlace = false)
-            if (!success) {
-                AppLog.put("朗读：已到最后一章，停止服务")
-                withContext(Main) {
-                    stopSelf()
+            try {
+                val success = ReadBook.moveToNextChapterAwait(true, upContentInPlace = false)
+                if (!success) {
+                    AppLog.put("朗读：已到最后一章，停止服务")
+                    withContext(Main) {
+                        stopSelf()
+                    }
+                    return@execute
                 }
-            } else {
-                // 章节切换成功后，等待内容加载完成再开始朗读
-                delay(500)
+                AppLog.put("朗读：已切到第${ReadBook.durChapterIndex + 1}章，等待排版完成")
+                // 后台(息屏/切后台)时排版可能延迟或被取消，等它就绪再开始朗读
+                if (!awaitChapterCompleted(10_000)) {
+                    AppLog.put("朗读：新章节排版超时，尝试重新加载正文")
+                    ReadBook.loadContentAwait(
+                        ReadBook.durChapterIndex,
+                        upContent = true,
+                        resetPageOffset = false
+                    )
+                    awaitChapterCompleted(10_000)
+                }
+                val chapter = ReadBook.curTextChapter
+                if (chapter?.isCompleted != true) {
+                    AppLog.put(
+                        "朗读：新章节排版仍未完成，暂不切换" +
+                                "(标题=${chapter?.chapter?.title} 已排版页数=${chapter?.pageSize})"
+                    )
+                    return@execute
+                }
                 // 重置朗读状态
                 nowSpeak = 0
                 readAloudNumber = 0
                 paragraphStartPos = 0
                 pageIndex = 0
                 // 更新内容列表
-                upContentList()
+                if (!upContentList()) {
+                    AppLog.put("朗读：新章节内容列表未就绪，暂不播放")
+                    return@execute
+                }
+                AppLog.put("朗读：新章节就绪(${chapter.chapter.title})，共${contentList.size}段，开始播放")
                 // 开始朗读新章节
                 withContext(Main) {
                     resumeReadAloudInternal()
                     play()
                 }
+            } finally {
+                chapterSwitching.set(false)
             }
         }.onError {
             AppLog.put("朗读切换下一章出错: ${it.localizedMessage}", it)
         }
+    }
+
+    /**
+     * 等待当前章节排版完成
+     * 后台(息屏/切后台)时排版可能被拖延，需要等到 isCompleted 后再开始朗读
+     */
+    private suspend fun awaitChapterCompleted(timeoutMs: Long): Boolean {
+        val start = SystemClock.elapsedRealtime()
+        while (ReadBook.curTextChapter?.isCompleted != true) {
+            if (SystemClock.elapsedRealtime() - start > timeoutMs) return false
+            delay(200)
+        }
+        return true
     }
 
     private fun initPhoneStateListener() {
