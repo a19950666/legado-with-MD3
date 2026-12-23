@@ -19,6 +19,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +45,14 @@ fun AppLogSheet(
 ) {
     var logs by remember { mutableStateOf(AppLog.logs) }
     var showStackTrace by remember { mutableStateOf<String?>(null) }
+
+    // AppLog.logs 是普通的内存列表,remember 抓的一次性快照不会随新日志变化,
+    // 每次打开面板时重新取一次最新日志(否则面板一直显示打开 App 时的空列表)
+    LaunchedEffect(show) {
+        if (show) {
+            logs = AppLog.logs
+        }
+    }
 
     AppModalBottomSheet(
         show = show,
